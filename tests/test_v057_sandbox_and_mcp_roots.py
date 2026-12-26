@@ -1,4 +1,5 @@
 from piton.iac.agent_config_lint import lint_claude_settings, lint_mcp_stdio_configs
+from piton.iac.sarif import findings_to_sarif
 
 
 def test_sandbox_fallback_and_env_scrub_flagged():
@@ -62,3 +63,17 @@ def test_mcp_filesystem_traversal_root_flagged_and_scoped_clean():
     }
     clean_findings = lint_mcp_stdio_configs(".mcp.json", good)
     assert not any(f.rule_id == "MCP_FILESYSTEM_TRAVERSAL_ROOT" for f in clean_findings)
+
+
+def test_sarif_includes_owasp_atlas_nist_tags():
+    data = {
+        "sandbox": {"enabled": True, "allowUnsandboxedCommands": True},
+        "env": {"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "0"},
+    }
+    findings = lint_claude_settings(".claude/settings.json", data, repo_root=None)
+    sarif = findings_to_sarif(findings)
+    rules_by_id = {r["id"]: r for r in sarif["runs"][0]["tool"]["driver"]["rules"]}
+    assert "owasp-asi:ASI05" in rules_by_id["AGENT_SANDBOX_FALLBACK_ENABLED"]["properties"]["tags"]
+    assert "mitre-atlas:AML.T0053" in rules_by_id["AGENT_SANDBOX_FALLBACK_ENABLED"]["properties"]["tags"]
+    assert "nist-ai-rmf:MANAGE-2.3" in rules_by_id["AGENT_SANDBOX_FALLBACK_ENABLED"]["properties"]["tags"]
+    assert "owasp-asi:ASI03" in rules_by_id["AGENT_SUBPROCESS_ENV_UNSCRUBBED"]["properties"]["tags"]
