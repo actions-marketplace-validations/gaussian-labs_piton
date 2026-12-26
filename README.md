@@ -25,7 +25,7 @@ When developers clone a repo and open it in Claude Code, Codex, Antigravity, Ope
 
 > **Field Data:** See our [50-repo live scan teardown (Dec 2026)](benchmarks/scan50-dec2026/README.md) (9/50 active public repos had verified HIGH/CRITICAL `.claude/` misconfigurations; 0 JSON/Unicode FPs in `v0.5.5`) and our [Zero-Egress Security Attestation & SHA-256 Pinned CI Guide](SECURITY_ATTESTATION.md).
 
-| Dimension | `piton-cli` (`v0.5.6`) | `snyk-agent-scan` (`v0.7.2`) |
+| Dimension | `piton-cli` (`v0.5.7`) | `snyk-agent-scan` (`v0.7.2`) |
 | :--- | :--- | :--- |
 | **Runtime Dependencies** | **2** (`pydantic` + `pyyaml`) | **57 Python packages** |
 | **Cold / Warm Startup** | **`< 200 ms`** | **52.2 s** cold / **12.6 s** warm |

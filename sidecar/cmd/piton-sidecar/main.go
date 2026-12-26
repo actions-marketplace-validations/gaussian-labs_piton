@@ -134,7 +134,9 @@ func main() {
 	// Graceful SIGTERM/SIGINT drain for zero-downtime Kubernetes rollouts
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-sigCh
 		fmt.Println("piton-sidecar received shutdown signal; draining gracefully...")
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -156,4 +158,5 @@ func main() {
 	if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("sidecar exited: %v", err)
 	}
+	<-shutdownDone
 }

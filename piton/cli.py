@@ -83,6 +83,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
                 print(f"{prefix}Fixed {item['file']}:")
                 for note in item["changes"]:
                     print(f"  - {note}")
+                if item.get("backup"):
+                    print(f"  backup: {item['backup']}")
     cfg_scan = scan_agent_supply_chain(repo)
     fmt = getattr(args, "format", None) or ("json" if getattr(args, "json", False) else "text")
     sarif_out = getattr(args, "output", None)
@@ -212,7 +214,26 @@ def _cmd_init(args: argparse.Namespace) -> int:
     hook_agents = getattr(args, "agent", None) or []
     dry_run_hooks = bool(getattr(args, "dry_run", False))
     uninstall_hooks = bool(getattr(args, "uninstall", False))
-    if hook_agents and not uninstall_hooks and agent_cfg_scan.critical_or_high_count > 0 and not args.allow_poisoned:
+    if hook_agents and uninstall_hooks:
+        try:
+            hook_results = install_agent_hooks(
+                repo_root=repo,
+                agents=list(hook_agents),
+                config=AgentIaCConfig(agent=AgentMeta(id=args.agent_id or repo.name, owner=args.owner)) if not (repo / "piton.yaml").is_file() else AgentIaCConfig.load_file(repo / "piton.yaml"),
+                config_path=repo / "piton.yaml",
+                lockfile_path=repo / "piton.lock",
+                enforce=False,
+                dry_run=dry_run_hooks,
+                uninstall=True,
+            )
+        except Exception as exc:
+            print(f"Error uninstalling agent hooks: {exc}", file=sys.stderr)
+            return 2
+        for hr in hook_results:
+            prefix = "[dry-run] " if hr["dry_run"] else ""
+            print(f"  {prefix}Hook {hr['action']} ({hr['agent']}): {hr['path']}")
+        return 0
+    if hook_agents and not dry_run_hooks and agent_cfg_scan.critical_or_high_count > 0 and not args.allow_poisoned:
         print(
             f"[BLOCK] Refusing to install agent hooks because static scan flagged "
             f"{agent_cfg_scan.critical_or_high_count} CRITICAL/HIGH finding(s). Re-run with --allow-poisoned to override.",
@@ -222,9 +243,9 @@ def _cmd_init(args: argparse.Namespace) -> int:
 
     existed_yaml = (repo / "piton.yaml").exists()
     force_overwrite = bool(getattr(args, "force", False))
-    skip_artifact_writes = bool(hook_agents and (dry_run_hooks or uninstall_hooks))
+    skip_artifact_writes = bool(hook_agents and dry_run_hooks)
     if skip_artifact_writes:
-        paths = {"piton.yaml": str(repo / "piton.yaml"), "piton.lock": str(repo / "piton.lock")}
+        paths = {}
     else:
         paths = write_init_artifacts(repo, res, force=force_overwrite)
 
@@ -238,11 +259,11 @@ def _cmd_init(args: argparse.Namespace) -> int:
                 repo_root=repo,
                 agents=list(hook_agents),
                 config=res.config,
-                config_path=Path(paths["piton.yaml"]),
-                lockfile_path=Path(paths["piton.lock"]),
+                config_path=Path(paths.get("piton.yaml") or (repo / "piton.yaml")),
+                lockfile_path=Path(paths.get("piton.lock") or (repo / "piton.lock")),
                 enforce=bool(getattr(args, "enforce", False)),
                 dry_run=dry_run_hooks,
-                uninstall=uninstall_hooks,
+                uninstall=False,
             )
         except Exception as exc:
             print(f"Error installing agent hooks: {exc}", file=sys.stderr)
@@ -250,6 +271,8 @@ def _cmd_init(args: argparse.Namespace) -> int:
         for hr in hook_results:
             prefix = "[dry-run] " if hr["dry_run"] else ""
             print(f"  {prefix}Hook {hr['action']} ({hr['agent']}): {hr['path']}")
+            if hr.get("backup"):
+                print(f"    backup: {hr['backup']}")
     if not skip_artifact_writes:
         if existed_yaml and not force_overwrite:
             print(f"  Preserved existing piton.yaml (pass --force to overwrite)")
@@ -815,16 +838,20 @@ def _cmd_control_plane(args: argparse.Namespace) -> int:
     slack_webhook = args.slack_webhook or os.getenv("PITON_SLACK_WEBHOOK_URL", "")
     slack_secret = os.getenv("PITON_SLACK_SIGNING_SECRET", "")
 
-    httpd, store = create_control_plane_server(
-        host=args.host,
-        port=args.port,
-        db_path=args.db,
-        signing_key=signing_key,
-        api_key=api_key,
-        slack_webhook_url=slack_webhook,
-        slack_signing_secret=slack_secret,
-        allow_insecure_local=bool(getattr(args, "insecure_no_auth", False)),
-    )
+    try:
+        httpd, store = create_control_plane_server(
+            host=args.host,
+            port=args.port,
+            db_path=args.db,
+            signing_key=signing_key,
+            api_key=api_key,
+            slack_webhook_url=slack_webhook,
+            slack_signing_secret=slack_secret,
+            allow_insecure_local=bool(getattr(args, "insecure_no_auth", False)),
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     print(
         f"Piton Control Plane listening on http://{args.host}:{args.port} "
         f"(db={args.db} slack_webhook={bool(slack_webhook)} api_key={bool(api_key)})"

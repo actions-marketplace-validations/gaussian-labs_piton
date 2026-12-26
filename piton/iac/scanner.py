@@ -68,7 +68,8 @@ SECRET_ENV_SUFFIXES = ("_API_KEY", "_SECRET_KEY", "_SECRET", "_TOKEN", "_ACCESS_
 
 BOUNDED_WRITE_KEYWORDS = (
     "delete", "remove", "refund", "transfer", "wire", "payout", "charge",
-    "send_", "post_", "publish", "approve", "grant", "revoke", "drop",
+    "issue", "credit", "purchase", "withdraw", "send_", "post_", "publish",
+    "approve", "grant", "revoke", "drop",
 )
 
 

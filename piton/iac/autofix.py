@@ -8,7 +8,7 @@ Never deletes custom hooks, rewrites source code, or follows symlinks outside `r
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from piton.iac.agent_config_lint import _parse_jsonc
 
@@ -88,12 +88,14 @@ def autofix_agent_configs(repo_root: Path, dry_run: bool = False) -> List[Dict[s
         if not changes:
             continue
 
+        backup_path_str: Optional[str] = None
         if not dry_run:
             backup_dir = repo_resolved / ".piton" / "backups"
             backup_dir.mkdir(parents=True, exist_ok=True)
             backup_name = rel.replace("/", "__").replace("\\", "__") + ".bak"
             backup_path = backup_dir / backup_name
             backup_path.write_text(raw, encoding="utf-8")
+            backup_path_str = str(backup_path)
 
             tmp = target.with_suffix(target.suffix + ".piton.tmp")
             tmp.write_text(json.dumps(parsed, indent=2) + "\n", encoding="utf-8")
@@ -105,6 +107,7 @@ def autofix_agent_configs(repo_root: Path, dry_run: bool = False) -> List[Dict[s
                 "path": str(target),
                 "dry_run": dry_run,
                 "changes": changes,
+                "backup": backup_path_str,
             }
         )
 
