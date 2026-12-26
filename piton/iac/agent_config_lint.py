@@ -865,6 +865,7 @@ def scan_agent_supply_chain(repo_path: Path) -> AgentConfigScanResult:
 
     for glob_dir, patterns in (
         (repo_root / ".cursor" / "rules", ("*.mdc", "*.md", "*.txt")),
+        (repo_root / ".claude" / "rules", ("*.md", "*.txt")),
         (repo_root / ".claude" / "skills", ("*.md",)),
         (repo_root / ".claude" / "commands", ("*.md",)),
         (repo_root / ".agents" / "skills", ("*.md",)),

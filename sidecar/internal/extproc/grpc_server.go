@@ -220,6 +220,23 @@ func (s *Server) Process(stream ext_procv3.ExternalProcessor_ProcessServer) erro
 				st.rpcMethod = rpcReq.Method
 				st.rpcID = rpcReq.ID
 
+				// MCP 2026-07-28 header-vs-body consistency check (prevents header smuggling)
+				if hdrMethod := strings.TrimSpace(st.headers.Get("Mcp-Method")); hdrMethod != "" && hdrMethod != rpcReq.Method {
+					if sendErr := stream.Send(immediateJSONResponse(jsonRPCErrorPayload(rpcReq.ID, -32020, fmt.Sprintf("Mcp-Method header %q does not match JSON-RPC method %q", hdrMethod, rpcReq.Method), nil))); sendErr != nil {
+						return sendErr
+					}
+					continue
+				}
+				if hdrName := strings.TrimSpace(st.headers.Get("Mcp-Name")); hdrName != "" && rpcReq.Method == "tools/call" {
+					bodyName, _ := rpcReq.Params["name"].(string)
+					if hdrName != bodyName {
+						if sendErr := stream.Send(immediateJSONResponse(jsonRPCErrorPayload(rpcReq.ID, -32020, fmt.Sprintf("Mcp-Name header %q does not match params.name %q", hdrName, bodyName), nil))); sendErr != nil {
+							return sendErr
+						}
+						continue
+					}
+				}
+
 				if rpcReq.Method == "tools/call" {
 					toolName, _ := rpcReq.Params["name"].(string)
 					st.toolName = toolName
