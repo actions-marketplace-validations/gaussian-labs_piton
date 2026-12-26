@@ -243,10 +243,16 @@ def create_control_plane_server(
     api_key: str = "",
     slack_webhook_url: str = "",
     slack_signing_secret: str = "",
+    allow_insecure_local: bool = False,
 ) -> tuple[ThreadingHTTPServer, ControlPlaneStore]:
     """Creates a threaded Control Plane HTTP server backed by SQLite."""
-    store = ControlPlaneStore(db_path=db_path, signing_key=signing_key)
     api_key_clean = api_key.strip()
+    is_loopback = host.strip() in {"127.0.0.1", "localhost", "::1"}
+    if not api_key_clean and not (allow_insecure_local and is_loopback):
+        raise ValueError(
+            "PITON_CONTROL_API_KEY (api_key) is required unless allow_insecure_local=True on a loopback host."
+        )
+    store = ControlPlaneStore(db_path=db_path, signing_key=signing_key)
     slack_url_clean = slack_webhook_url.strip()
     slack_secret_clean = slack_signing_secret.strip()
 
@@ -281,9 +287,9 @@ def create_control_plane_server(
 
         def _check_api_key(self) -> bool:
             if not api_key_clean:
-                return True
+                return bool(allow_insecure_local and is_loopback)
             provided = (self.headers.get("X-Piton-Control-Key") or "").strip()
-            return hmac.compare_digest(provided, api_key_clean)
+            return bool(provided) and hmac.compare_digest(provided, api_key_clean)
 
         def do_GET(self) -> None:
             parsed = urllib.parse.urlparse(self.path)

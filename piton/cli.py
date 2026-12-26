@@ -40,6 +40,7 @@ from piton.iac.ide_exporters import (
     export_claude_managed_mcp,
     export_copilot_managed_settings,
     export_cursor_allowlist,
+    install_agent_hooks,
 )
 from piton.iac.mcp_probe import probe_configured_servers, wrap_stdio_mcp
 from piton.iac.sarif import agent_scan_to_sarif, lockfile_diff_to_sarif
@@ -203,6 +204,33 @@ def _cmd_init(args: argparse.Namespace) -> int:
     print(f"Piton initialized for agent '{res.config.agent.id}' (mode={res.config.agent.mode.value})")
     all_discovered = list(dict.fromkeys(res.discovered_files + agent_cfg_scan.scanned_files))
     print(f"  Discovered files: {', '.join(all_discovered) or 'none'}")
+
+    hook_agents = getattr(args, "agent", None) or []
+    if hook_agents:
+        if agent_cfg_scan.critical_or_high_count > 0 and not args.allow_poisoned and not getattr(args, "uninstall", False):
+            print(
+                f"[BLOCK] Refusing to install agent hooks because static scan flagged "
+                f"{agent_cfg_scan.critical_or_high_count} CRITICAL/HIGH finding(s). Re-run with --allow-poisoned to override.",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            hook_results = install_agent_hooks(
+                repo_root=repo,
+                agents=list(hook_agents),
+                config=res.config,
+                config_path=Path(paths["piton.yaml"]),
+                lockfile_path=Path(paths["piton.lock"]),
+                enforce=bool(getattr(args, "enforce", False)),
+                dry_run=bool(getattr(args, "dry_run", False)),
+                uninstall=bool(getattr(args, "uninstall", False)),
+            )
+        except Exception as exc:
+            print(f"Error installing agent hooks: {exc}", file=sys.stderr)
+            return 2
+        for hr in hook_results:
+            prefix = "[dry-run] " if hr["dry_run"] else ""
+            print(f"  {prefix}Hook {hr['action']} ({hr['agent']}): {hr['path']}")
     if existed_yaml and not force_overwrite:
         print(f"  Preserved existing piton.yaml (pass --force to overwrite)")
     for label, p in paths.items():
@@ -866,6 +894,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--probe-timeout", type=float, default=8.0, help="Per-server live probe timeout in seconds")
     p_init.add_argument("--allow-poisoned", action="store_true", help="Include tools even if poisoning lint flags them")
     p_init.add_argument("--force", action="store_true", help="Overwrite an existing piton.yaml (otherwise preserved)")
+    p_init.add_argument("--agent", action="append", default=[], help="Install Piton MCP wrap hooks for local agent(s): claude, cursor, codex, antigravity, opencode, or all")
+    p_init.add_argument("--dry-run", action="store_true", help="Preview hook installation/uninstall without modifying files")
+    p_init.add_argument("--uninstall", action="store_true", help="Remove Piton-managed MCP hook entries added by --agent")
+    p_init.add_argument("--enforce", action="store_true", help="Install hooks in enforce mode (default: shadow mode)")
     p_init.set_defaults(func=_cmd_init)
 
     p_compile = sub.add_parser("compile", help="Compile piton.yaml into .piton/runtime_policy.json for Go sidecar")

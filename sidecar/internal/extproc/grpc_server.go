@@ -177,8 +177,18 @@ func (s *Server) Process(stream ext_procv3.ExternalProcessor_ProcessServer) erro
 		case *ext_procv3.ProcessingRequest_RequestBody:
 			rawBody := bytes.TrimPrefix(phase.RequestBody.GetBody(), []byte{0xef, 0xbb, 0xbf})
 			body := bytes.TrimSpace(rawBody)
-			// Fail closed on JSON-RPC batch arrays `[...]`
+			// JSON-RPC batch arrays `[...]`: fail closed in enforce mode, pass through in shadow mode
 			if len(body) > 0 && body[0] == '[' {
+				if strings.EqualFold(s.Engine.Config.Agent.Mode, "shadow") {
+					resp = &ext_procv3.ProcessingResponse{
+						Response: &ext_procv3.ProcessingResponse_RequestBody{
+							RequestBody: &ext_procv3.BodyResponse{
+								Response: &ext_procv3.CommonResponse{Status: ext_procv3.CommonResponse_CONTINUE},
+							},
+						},
+					}
+					break
+				}
 				if err := stream.Send(immediateJSONResponse(jsonRPCErrorPayload(nil, -32600, "JSON-RPC batch requests are not permitted by Piton policy", nil))); err != nil {
 					return err
 				}
@@ -193,7 +203,7 @@ func (s *Server) Process(stream ext_procv3.ExternalProcessor_ProcessServer) erro
 			}
 			if len(body) > 0 {
 				if err := json.Unmarshal(body, &rpcReq); err != nil {
-					if st.serverName != "" {
+					if st.serverName != "" && !strings.EqualFold(s.Engine.Config.Agent.Mode, "shadow") {
 						if sendErr := stream.Send(immediateJSONResponse(jsonRPCErrorPayload(nil, -32700, "Malformed JSON-RPC request body rejected by Piton policy", nil))); sendErr != nil {
 							return sendErr
 						}
