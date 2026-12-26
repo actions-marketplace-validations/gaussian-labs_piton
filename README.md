@@ -16,16 +16,16 @@ When developers clone a repo and open it in Claude Code, Codex, Antigravity, Ope
 
 **Piton** runs statically in CI in `<1s` with zero LLM calls, pins MCP tool schemas and English descriptions under two separate SHA-256 hashes (`piton.lock`), and compiles native allowlists for Claude Code, Cursor, GitHub Copilot, AWS Cedar, and Envoy CEL.
 
-### Piton `v0.5.7` vs. `snyk-agent-scan v0.7.2` (Reproducible Benchmark)
+### Piton `v0.5.8` vs. `snyk-agent-scan v0.7.2` (Reproducible Benchmark)
 
-> **What's New in `v0.5.7`:**
+> **What's New in `v0.5.8`:**
 > - **Hardened Agent Config & Sandbox Checks:** Detects `AGENT_SANDBOX_FALLBACK_ENABLED`, `AGENT_SUBPROCESS_ENV_UNSCRUBBED`, and `MCP_FILESYSTEM_TRAVERSAL_ROOT` plus **OWASP ASI Top 10 / MITRE ATLAS / NIST AI RMF** SARIF tags.
 > - **Native CLI Hook Installer (`piton init --agent claude|cursor|codex|antigravity|opencode`):** Non-destructive merge with `--dry-run`, `--uninstall`, backups, and wrapped STDIO commands across Claude, Cursor, and Copilot exporters.
 > - **What's in `v0.5.6`:** Agentic CI/CD Workflow Attack-Path Linter (`.github/workflows/*.yml`) validated across **750 live public agentic workflows** (`32.2%` Tier 1 untrusted write paths) + Windows STDIO hardening.
 
 > **Field Data:** See our [50-repo live scan teardown (Dec 2026)](benchmarks/scan50-dec2026/README.md) (9/50 active public repos had verified HIGH/CRITICAL `.claude/` misconfigurations; 0 JSON/Unicode FPs in `v0.5.5`) and our [Zero-Egress Security Attestation & SHA-256 Pinned CI Guide](SECURITY_ATTESTATION.md).
 
-| Dimension | `piton-cli` (`v0.5.7`) | `snyk-agent-scan` (`v0.7.2`) |
+| Dimension | `piton-cli` (`v0.5.8`) | `snyk-agent-scan` (`v0.7.2`) |
 | :--- | :--- | :--- |
 | **Runtime Dependencies** | **2** (`pydantic` + `pyyaml`) | **57 Python packages** |
 | **Cold / Warm Startup** | **`~1 s` (`uvx` / CLI)** | **52.2 s** cold / **12.6 s** warm |
@@ -72,7 +72,7 @@ piton wrap --enforce --traces "" --server github -- npx -y @modelcontextprotocol
 
 ```yaml
 - name: Piton — AI Agent Supply-Chain & MCP Lockfile Gate
-  uses: gaussian-labs/piton@v0.5.7
+  uses: gaussian-labs/piton@v0.5.8
   with:
     scan-only: "true" # or `probe: "true"` / `manifest: observed_tools.json` for MCP lockfile diffs
 ```
