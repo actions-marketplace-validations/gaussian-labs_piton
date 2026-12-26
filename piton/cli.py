@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional
 import urllib.request
 
 from piton.iac.agent_config_lint import scan_agent_supply_chain
+from piton.iac.autofix import autofix_agent_configs
 from piton.iac.lockfile import (
     DriftAction,
     DriftKind,
@@ -71,6 +72,17 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     - `.cursor/rules/*`, `.cursorrules`, `CLAUDE.md`, `AGENTS.md`, skills/commands Unicode & prompt-injection poisoning
     """
     repo = Path(args.repo).resolve()
+    if getattr(args, "fix", False):
+        dry_run = bool(getattr(args, "dry_run", False))
+        fixes = autofix_agent_configs(repo, dry_run=dry_run)
+        if not fixes:
+            print("Piton Auto-Fix: no deterministic safe fixes applicable.")
+        else:
+            prefix = "[dry-run] " if dry_run else ""
+            for item in fixes:
+                print(f"{prefix}Fixed {item['file']}:")
+                for note in item["changes"]:
+                    print(f"  - {note}")
     cfg_scan = scan_agent_supply_chain(repo)
     fmt = getattr(args, "format", None) or ("json" if getattr(args, "json", False) else "text")
     sarif_out = getattr(args, "output", None)
@@ -905,6 +917,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--json", action="store_true", help="Output JSON findings (alias for --format json)")
     p_scan.add_argument("--format", choices=["text", "json", "sarif"], default=None, help="Output format: text, json, or sarif (OASIS SARIF 2.1.0 for GitHub Security tab)")
     p_scan.add_argument("--output", "-o", default=None, help="Optional output file path (useful with --format sarif)")
+    p_scan.add_argument("--fix", action="store_true", help="Apply safe, deterministic hardening fixes to .claude/settings*.json")
+    p_scan.add_argument("--dry-run", action="store_true", help="Preview --fix changes without modifying files")
     p_scan.set_defaults(func=_cmd_scan)
 
     p_init = sub.add_parser("init", help="Scan repo MCP configs, coding-agent hooks & env templates to generate piton.yaml & piton.lock")
