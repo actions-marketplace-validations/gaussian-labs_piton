@@ -183,7 +183,16 @@ func (b *ControlPlaneBridge) Close() {
 	b.once.Do(func() {
 		close(b.stopCh)
 	})
-	b.wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		b.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		log.Printf("[piton-bridge] WARNING shutdown drain timed out after 5s")
+	}
 }
 
 // ConfigureControlPlane attaches an optional async ControlPlaneBridge to the Engine.

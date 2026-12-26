@@ -32,8 +32,8 @@ func TestIFCLatticeBlocksLethalTrifectaAndSupportsShadowMode(t *testing.T) {
 	}
 
 	// 3. Subsequent privileged write is blocked in enforce mode...
-	if v := CheckIFCSink(lbl, IFCSinkConstraint{RequireTrusted: true}, false); v == nil || v.Code != "IFC_INTEGRITY_VIOLATION" || v.Action != "deny" {
-		t.Fatalf("expected IFC_INTEGRITY_VIOLATION deny, got %+v", v)
+	if v := CheckIFCSink(lbl, IFCSinkConstraint{RequireTrusted: true}, false); v == nil || v.Code != "IFC_INTEGRITY_VIOLATION" || v.Action != "block" {
+		t.Fatalf("expected IFC_INTEGRITY_VIOLATION block, got %+v", v)
 	}
 	// ...and recorded as shadow_deny in shadow mode.
 	if v := CheckIFCSink(lbl, IFCSinkConstraint{RequireTrusted: true}, true); v == nil || v.Action != "shadow_deny" {

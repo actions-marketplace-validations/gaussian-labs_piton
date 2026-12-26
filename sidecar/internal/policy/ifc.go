@@ -192,6 +192,21 @@ func (t *IFCTracker) Join(key string, add SessionLabel, now time.Time) SessionLa
 				delete(t.entries, k)
 			}
 		}
+		// Strictly cap map size even when active sessions rotate faster than TTL (prevent OOM).
+		for len(t.entries) >= t.maxSize {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, v := range t.entries {
+				if oldestKey == "" || v.updatedAt.Before(oldestTime) {
+					oldestKey = k
+					oldestTime = v.updatedAt
+				}
+			}
+			if oldestKey == "" {
+				break
+			}
+			delete(t.entries, oldestKey)
+		}
 	}
 	cur := SessionLabel{}
 	if ent, ok := t.entries[key]; ok && now.Sub(ent.updatedAt) <= t.ttl {
@@ -211,7 +226,7 @@ func (t *IFCTracker) PromoteSecret(key string, now time.Time) SessionLabel {
 // Defaults to `shadow_deny` when `shadowMode` is true so operators can measure false-positive rates
 // with `piton replay` before turning on hard enforcement.
 func CheckIFCSink(current SessionLabel, sink IFCSinkConstraint, shadowMode bool) *IFCViolation {
-	action := "deny"
+	action := "block"
 	if shadowMode {
 		action = "shadow_deny"
 	}

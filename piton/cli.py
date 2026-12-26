@@ -197,23 +197,30 @@ def _cmd_init(args: argparse.Namespace) -> int:
             res.config.mcp_servers.pop(srv_name, None)
             res.lockfile.servers.pop(srv_name, None)
 
+    hook_agents = getattr(args, "agent", None) or []
+    dry_run_hooks = bool(getattr(args, "dry_run", False))
+    uninstall_hooks = bool(getattr(args, "uninstall", False))
+    if hook_agents and not uninstall_hooks and agent_cfg_scan.critical_or_high_count > 0 and not args.allow_poisoned:
+        print(
+            f"[BLOCK] Refusing to install agent hooks because static scan flagged "
+            f"{agent_cfg_scan.critical_or_high_count} CRITICAL/HIGH finding(s). Re-run with --allow-poisoned to override.",
+            file=sys.stderr,
+        )
+        return 1
+
     existed_yaml = (repo / "piton.yaml").exists()
     force_overwrite = bool(getattr(args, "force", False))
-    paths = write_init_artifacts(repo, res, force=force_overwrite)
+    skip_artifact_writes = bool(hook_agents and (dry_run_hooks or uninstall_hooks))
+    if skip_artifact_writes:
+        paths = {"piton.yaml": str(repo / "piton.yaml"), "piton.lock": str(repo / "piton.lock")}
+    else:
+        paths = write_init_artifacts(repo, res, force=force_overwrite)
 
     print(f"Piton initialized for agent '{res.config.agent.id}' (mode={res.config.agent.mode.value})")
     all_discovered = list(dict.fromkeys(res.discovered_files + agent_cfg_scan.scanned_files))
     print(f"  Discovered files: {', '.join(all_discovered) or 'none'}")
 
-    hook_agents = getattr(args, "agent", None) or []
     if hook_agents:
-        if agent_cfg_scan.critical_or_high_count > 0 and not args.allow_poisoned and not getattr(args, "uninstall", False):
-            print(
-                f"[BLOCK] Refusing to install agent hooks because static scan flagged "
-                f"{agent_cfg_scan.critical_or_high_count} CRITICAL/HIGH finding(s). Re-run with --allow-poisoned to override.",
-                file=sys.stderr,
-            )
-            return 1
         try:
             hook_results = install_agent_hooks(
                 repo_root=repo,
@@ -222,8 +229,8 @@ def _cmd_init(args: argparse.Namespace) -> int:
                 config_path=Path(paths["piton.yaml"]),
                 lockfile_path=Path(paths["piton.lock"]),
                 enforce=bool(getattr(args, "enforce", False)),
-                dry_run=bool(getattr(args, "dry_run", False)),
-                uninstall=bool(getattr(args, "uninstall", False)),
+                dry_run=dry_run_hooks,
+                uninstall=uninstall_hooks,
             )
         except Exception as exc:
             print(f"Error installing agent hooks: {exc}", file=sys.stderr)
@@ -231,10 +238,11 @@ def _cmd_init(args: argparse.Namespace) -> int:
         for hr in hook_results:
             prefix = "[dry-run] " if hr["dry_run"] else ""
             print(f"  {prefix}Hook {hr['action']} ({hr['agent']}): {hr['path']}")
-    if existed_yaml and not force_overwrite:
-        print(f"  Preserved existing piton.yaml (pass --force to overwrite)")
-    for label, p in paths.items():
-        print(f"  Wrote {label}: {p}")
+    if not skip_artifact_writes:
+        if existed_yaml and not force_overwrite:
+            print(f"  Preserved existing piton.yaml (pass --force to overwrite)")
+        for label, p in paths.items():
+            print(f"  Wrote {label}: {p}")
 
     all_findings = list(res.poisoning_findings) + list(agent_cfg_scan.findings)
     if all_findings:
@@ -803,6 +811,7 @@ def _cmd_control_plane(args: argparse.Namespace) -> int:
         api_key=api_key,
         slack_webhook_url=slack_webhook,
         slack_signing_secret=slack_secret,
+        allow_insecure_local=bool(getattr(args, "insecure_no_auth", False)),
     )
     print(
         f"Piton Control Plane listening on http://{args.host}:{args.port} "
@@ -847,9 +856,23 @@ def _cmd_export(args: argparse.Namespace) -> int:
             binary_path=getattr(args, "binary_path", "piton"),
         )
     elif args.format == "cursor-allowlist":
-        rendered = export_cursor_allowlist(config, lockfile=lockfile)
+        rendered = export_cursor_allowlist(
+            config,
+            lockfile=lockfile,
+            wrap_stdio=not getattr(args, "no_wrap", False),
+            config_path=str(cfg_path),
+            lockfile_path=str(lock_path) if lockfile else None,
+            binary_path=getattr(args, "binary_path", "piton"),
+        )
     elif args.format == "copilot-managed-settings":
-        rendered = export_copilot_managed_settings(config, lockfile=lockfile)
+        rendered = export_copilot_managed_settings(
+            config,
+            lockfile=lockfile,
+            wrap_stdio=not getattr(args, "no_wrap", False),
+            config_path=str(cfg_path),
+            lockfile_path=str(lock_path) if lockfile else None,
+            binary_path=getattr(args, "binary_path", "piton"),
+        )
     else:
         print(f"Error: unsupported export format '{args.format}'", file=sys.stderr)
         return 2

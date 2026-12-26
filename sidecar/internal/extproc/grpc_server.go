@@ -146,6 +146,11 @@ func (s *Server) Process(stream ext_procv3.ExternalProcessor_ProcessServer) erro
 		switch phase := req.Request.(type) {
 		case *ext_procv3.ProcessingRequest_RequestHeaders:
 			st.startTime = time.Now()
+			st.rpcMethod = ""
+			st.toolName = ""
+			st.rpcID = nil
+			st.respContentType = ""
+			st.respEncoding = ""
 			st.headers = headerMapToHTTP(phase.RequestHeaders.GetHeaders())
 			st.serverName = extractMCPServerFromPath(st.headers.Get(":path"))
 			st.traceparent = st.headers.Get(s.Engine.Config.Identity.CorrelateHeader)

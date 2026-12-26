@@ -336,14 +336,21 @@ class ControlPlaneStore:
             new_status = "approved"
 
         with self._lock, self._conn:
-            self._conn.execute(
+            cur = self._conn.execute(
                 """
                 UPDATE mrtr_approvals
                 SET status = ?, decided_by = ?, decided_at = ?, approval_token = ?
-                WHERE id = ?
+                WHERE id = ? AND status = 'pending'
                 """,
                 (new_status, approver.strip(), now, approval_token, esc_id),
             )
+            if cur.rowcount == 0:
+                latest = self._conn.execute(
+                    "SELECT * FROM mrtr_approvals WHERE id = ?", (esc_id,)
+                ).fetchone()
+                if not latest:
+                    return None, "Escalation not found."
+                return self._row_to_escalation(latest), f"Escalation already decided ({latest['status']})."
         return self.get_escalation(esc_id), None
 
     # ------------------------------------------------------------------
@@ -513,7 +520,12 @@ class ControlPlaneStore:
                     "avg_latency_ms": round(float(r["avg_latency_ms"] or 0.0), 2),
                     "drift_alerts": drifts,
                     "shadow_block_rate_pct": shadow_block_rate,
-                    "ready_to_enforce": total > 0 and shadow_denies == 0 and drifts == 0,
+                    "ready_to_enforce": (
+                        total > 0
+                        and shadow_denies == 0
+                        and drifts == 0
+                        and int(r["verified_hmac_records"] or 0) == total
+                    ),
                 }
             )
         return {
