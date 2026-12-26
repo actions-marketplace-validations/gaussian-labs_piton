@@ -390,6 +390,32 @@ func (s *Server) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	oboPrincipal := s.Engine.ResolveOBOPrincipal(r.Context(), r.Header)
 	idemKey := r.Header.Get("Idempotency-Key")
 
+	if vals := r.Header.Values("Mcp-Method"); len(vals) > 1 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      rpcReq.ID,
+			"error": map[string]any{
+				"code":    -32020,
+				"message": "Duplicate Mcp-Method headers are not permitted",
+			},
+		})
+		return
+	}
+	if vals := r.Header.Values("Mcp-Name"); len(vals) > 1 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      rpcReq.ID,
+			"error": map[string]any{
+				"code":    -32020,
+				"message": "Duplicate Mcp-Name headers are not permitted",
+			},
+		})
+		return
+	}
 	if hdrMethod := strings.TrimSpace(r.Header.Get("Mcp-Method")); hdrMethod != "" && hdrMethod != rpcReq.Method {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)

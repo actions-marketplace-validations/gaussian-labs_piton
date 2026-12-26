@@ -221,6 +221,12 @@ func (s *Server) Process(stream ext_procv3.ExternalProcessor_ProcessServer) erro
 				st.rpcID = rpcReq.ID
 
 				// MCP 2026-07-28 header-vs-body consistency check (prevents header smuggling)
+				if len(st.headers.Values("Mcp-Method")) > 1 || len(st.headers.Values("Mcp-Name")) > 1 {
+					if sendErr := stream.Send(immediateJSONResponse(jsonRPCErrorPayload(rpcReq.ID, -32020, "Duplicate Mcp-Method or Mcp-Name headers are not permitted", nil))); sendErr != nil {
+						return sendErr
+					}
+					continue
+				}
 				if hdrMethod := strings.TrimSpace(st.headers.Get("Mcp-Method")); hdrMethod != "" && hdrMethod != rpcReq.Method {
 					if sendErr := stream.Send(immediateJSONResponse(jsonRPCErrorPayload(rpcReq.ID, -32020, fmt.Sprintf("Mcp-Method header %q does not match JSON-RPC method %q", hdrMethod, rpcReq.Method), nil))); sendErr != nil {
 						return sendErr
