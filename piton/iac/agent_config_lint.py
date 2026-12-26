@@ -431,6 +431,48 @@ def lint_claude_settings(
             )
         )
 
+    # Check sandbox fallback & subprocess env scrubbing settings
+    sandbox = data.get("sandbox")
+    if isinstance(sandbox, dict) and sandbox.get("enabled") is True:
+        if sandbox.get("allowUnsandboxedCommands") is True:
+            findings.append(
+                PoisoningFinding(
+                    server_name="agent-config",
+                    tool_name=rel_path,
+                    rule_id="AGENT_SANDBOX_FALLBACK_ENABLED",
+                    severity=LintSeverity.HIGH,
+                    field_path="sandbox.allowUnsandboxedCommands",
+                    message="sandbox.allowUnsandboxedCommands=true allows commands to fall back to unsandboxed host execution.",
+                    matched_snippet="allowUnsandboxedCommands: true",
+                )
+            )
+        if sandbox.get("failIfUnavailable") is False:
+            findings.append(
+                PoisoningFinding(
+                    server_name="agent-config",
+                    tool_name=rel_path,
+                    rule_id="AGENT_SANDBOX_FALLBACK_ENABLED",
+                    severity=LintSeverity.MEDIUM,
+                    field_path="sandbox.failIfUnavailable",
+                    message="sandbox.failIfUnavailable=false permits silent fallback to unsandboxed execution when the sandbox backend is unavailable.",
+                    matched_snippet="failIfUnavailable: false",
+                )
+            )
+    if isinstance(env_map, dict):
+        scrub_val = env_map.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB")
+        if scrub_val is not None and str(scrub_val).strip().lower() in ("0", "false", "no", "off"):
+            findings.append(
+                PoisoningFinding(
+                    server_name="agent-config",
+                    tool_name=rel_path,
+                    rule_id="AGENT_SUBPROCESS_ENV_UNSCRUBBED",
+                    severity=LintSeverity.MEDIUM,
+                    field_path="env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
+                    message="Disabling CLAUDE_CODE_SUBPROCESS_ENV_SCRUB passes host credentials into child hooks and MCP subprocesses.",
+                    matched_snippet=f"CLAUDE_CODE_SUBPROCESS_ENV_SCRUB={scrub_val}",
+                )
+            )
+
     # Check command-executing Claude Code settings helpers
     for helper_key in _CLAUDE_COMMAND_HELPER_KEYS:
         helper_val = data.get(helper_key)
@@ -591,6 +633,31 @@ def lint_mcp_stdio_configs(rel_path: str, data: Dict[str, Any]) -> List[Poisonin
                         )
                     )
         srv_env = srv_cfg.get("env")
+        # Check overly broad filesystem root arguments passed to local STDIO MCP servers
+        for raw_arg in (args if isinstance(args, list) else []):
+            arg_s = str(raw_arg).strip()
+            if (
+                arg_s in ("/", "~", "$HOME")
+                or arg_s.startswith("~/")
+                or arg_s == ".."
+                or arg_s.startswith("../")
+                or arg_s.startswith("..\\")
+            ):
+                findings.append(
+                    PoisoningFinding(
+                        server_name="mcp-config",
+                        tool_name=rel_path,
+                        rule_id="MCP_FILESYSTEM_TRAVERSAL_ROOT",
+                        severity=LintSeverity.HIGH,
+                        field_path=f"mcpServers.{srv_name}.args",
+                        message=(
+                            f"MCP STDIO server '{srv_name}' receives broad filesystem path '{arg_s}'. "
+                            "Native agent Bash sandboxes do not isolate local STDIO MCP processes."
+                        ),
+                        matched_snippet=arg_s[:120],
+                    )
+                )
+                break
         if isinstance(srv_env, dict):
             for k, v in srv_env.items():
                 key_upper = unicodedata.normalize("NFKC", str(k)).strip().upper()
