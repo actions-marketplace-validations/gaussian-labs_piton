@@ -52,3 +52,32 @@ def test_autofix_dry_run_and_apply_clears_deterministic_findings(tmp_path: Path)
     assert after.findings == []
     # Second run is a noop
     assert autofix_agent_configs(tmp_path, dry_run=False) == []
+
+
+def test_scan_json_enriches_autofixable_remediation_and_file_path(tmp_path: Path, capsys):
+    import argparse
+    from piton.cli import _cmd_scan
+
+    settings = tmp_path / ".claude" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(
+        json.dumps({"permissions": {"defaultMode": "bypassPermissions"}}),
+        encoding="utf-8",
+    )
+
+    rc = _cmd_scan(
+        argparse.Namespace(
+            repo=str(tmp_path),
+            format="json",
+            json=False,
+            output=None,
+            fix=False,
+            dry_run=False,
+        )
+    )
+    assert rc == 1
+    out = json.loads(capsys.readouterr().out)
+    finding = out["findings"][0]
+    assert finding["file_path"] == ".claude/settings.json"
+    assert finding["autofixable"] is True
+    assert "piton scan --fix" in finding["remediation"]

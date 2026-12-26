@@ -28,7 +28,7 @@ When developers clone a repo and open it in Claude Code, Codex, Antigravity, Ope
 | Dimension | `piton-cli` (`v0.5.7`) | `snyk-agent-scan` (`v0.7.2`) |
 | :--- | :--- | :--- |
 | **Runtime Dependencies** | **2** (`pydantic` + `pyyaml`) | **57 Python packages** |
-| **Cold / Warm Startup** | **`< 200 ms`** | **52.2 s** cold / **12.6 s** warm |
+| **Cold / Warm Startup** | **`~1 s` (`uvx` / CLI)** | **52.2 s** cold / **12.6 s** warm |
 | **3,511-File Production Repo Scan** | **0.94 s warm** (`0%` false positives across 4 flagship MCP repos) | Hard-blocked without `SNYK_TOKEN` + cloud API |
 | **Offline / Zero-Egress CI** | **Yes (100% local, zero network)** | **No** (sends metadata to Snyk cloud; daily rate cap) |
 | **CI Safety on Untrusted PRs** | **100% static read-only** | `--ci` requires `--dangerously-run-mcp-servers` |
@@ -53,6 +53,12 @@ pipx install piton-cli   # or: pip install piton-cli
 # 1. Zero-config scan: catches .claude/settings.json hook RCE, .vscode/tasks.json folderOpen autorun,
 #    malicious STDIO MCP commands, and hidden-Unicode / prompt-injection poisoning in .cursor/rules & CLAUDE.md
 piton scan --repo .
+
+# 1b. Auto-fix safe deterministic .claude/settings.json bugs (creates backups under .piton/backups/)
+piton scan --repo . --fix
+
+# For coding agents (Claude Code, Codex, Antigravity, Cursor, OpenCode): drop in `skills/piton-scan/SKILL.md`
+# so agents run `uvx piton-cli scan --repo . --format json` automatically after editing agent configs or workflows.
 
 # 2. Pin HTTP/SSE MCP servers with split SHA-256 hashes (add --allow-stdio-exec to also probe trusted local STDIO servers)
 #    Runs static supply-chain scan first and quarantines Day-1 poisoned servers/tools before writing piton.yaml + piton.lock

@@ -8,9 +8,38 @@ Never deletes custom hooks, rewrites source code, or follows symlinks outside `r
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from piton.iac.agent_config_lint import _parse_jsonc
+
+AUTOFIXABLE_RULES = frozenset(
+    {
+        "AGENT_AUTO_TRUST_PROJECT_MCP",
+        "AGENT_BYPASS_PERMISSIONS_MODE",
+        "AGENT_SANDBOX_FALLBACK_ENABLED",
+        "AGENT_SUBPROCESS_ENV_UNSCRUBBED",
+    }
+)
+
+RULE_REMEDIATION: Dict[str, str] = {
+    "AGENT_AUTO_TRUST_PROJECT_MCP": "Run `piton scan --fix` (sets `enableAllProjectMcpServers: false`).",
+    "AGENT_BYPASS_PERMISSIONS_MODE": "Run `piton scan --fix` (sets `permissions.defaultMode: \"default\"`).",
+    "AGENT_SANDBOX_FALLBACK_ENABLED": "Run `piton scan --fix` (sets `allowUnsandboxedCommands: false` and `failIfUnavailable: true`).",
+    "AGENT_SUBPROCESS_ENV_UNSCRUBBED": "Run `piton scan --fix` (sets `env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: \"1\"`).",
+    "MCP_FILESYSTEM_TRAVERSAL_ROOT": "Scope the MCP filesystem server argument to the repo directory instead of `/`, `~`, `$HOME`, or `..`.",
+    "MCP_UNPINNED_FLOATING_PACKAGE": "Pin an exact version (e.g. `pkg@1.2.3`) instead of floating `npx -y` / `uvx`.",
+    "AGENT_UNSAFE_PERMISSION_WILDCARD": "Replace bare `Bash(*)` / `Bash` allow rules with narrowly scoped command prefixes.",
+    "AGENT_RULE_INVISIBLE_UNICODE": "Strip hidden BiDi/zero-width Unicode characters from rule/instruction files and re-review.",
+    "VSCODE_FOLDER_OPEN_AUTORUN": "Remove `\"runOn\": \"folderOpen\"` from `.vscode/tasks.json`.",
+}
+
+
+def get_finding_remediation(rule_id: str) -> Tuple[bool, str]:
+    """Returns `(autofixable, remediation_hint)` for a static scan rule ID."""
+    rid = str(rule_id or "").strip()
+    is_auto = rid in AUTOFIXABLE_RULES
+    hint = RULE_REMEDIATION.get(rid, "Review and tighten the flagged config entry, then re-run `piton scan`.")
+    return is_auto, hint
 
 CLAUDE_SETTINGS_RELPATHS = (
     ".claude/settings.json",

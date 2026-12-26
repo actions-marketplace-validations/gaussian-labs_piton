@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional
 import urllib.request
 
 from piton.iac.agent_config_lint import scan_agent_supply_chain
-from piton.iac.autofix import autofix_agent_configs
+from piton.iac.autofix import autofix_agent_configs, get_finding_remediation
 from piton.iac.lockfile import (
     DriftAction,
     DriftKind,
@@ -95,16 +95,24 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             out_p = Path(sarif_out)
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(payload + "\n", encoding="utf-8")
+            print(f"Wrote SARIF report to {out_p}")
         else:
             print(payload)
         return 1 if cfg_scan.critical_or_high_count > 0 else 0
 
     if fmt == "json":
-        payload = cfg_scan.model_dump_json(indent=2)
+        doc = json.loads(cfg_scan.model_dump_json())
+        for item in doc.get("findings", []):
+            is_auto, hint = get_finding_remediation(item.get("rule_id", ""))
+            item.setdefault("file_path", item.get("tool_name", ""))
+            item["autofixable"] = is_auto
+            item["remediation"] = hint
+        payload = json.dumps(doc, indent=2)
         if sarif_out:
             out_p = Path(sarif_out)
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(payload + "\n", encoding="utf-8")
+            print(f"Wrote JSON report to {out_p}")
         else:
             print(payload)
         return 1 if cfg_scan.critical_or_high_count > 0 else 0
@@ -115,11 +123,16 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         print("  Status: CLEAN (0 findings)")
         return 0
 
+    auto_count = sum(1 for f in cfg_scan.findings if get_finding_remediation(f.rule_id)[0])
     print(f"  Status: FLAGGED ({len(cfg_scan.findings)} finding(s), {cfg_scan.critical_or_high_count} CRITICAL/HIGH)")
     for f in cfg_scan.findings:
         print(f"  - [{f.severity.value.upper()}] {f.tool_name} ({f.field_path}) [{f.rule_id}]: {f.message}")
         if f.matched_snippet:
             print(f"      snippet: {f.matched_snippet}")
+        _, hint = get_finding_remediation(f.rule_id)
+        print(f"      fix: {hint}")
+    if auto_count > 0 and not getattr(args, "fix", False):
+        print(f"  Tip: run `piton scan --repo . --fix` to auto-remediate {auto_count} finding(s).")
     return 1 if cfg_scan.critical_or_high_count > 0 else 0
 
 
