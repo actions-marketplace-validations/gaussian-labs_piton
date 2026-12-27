@@ -9,9 +9,45 @@ and Kubernetes gateways from a single git-backed policy source.
 """
 
 import json
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+import shutil
+import sys
+from typing import Any, Dict, List, Optional, Tuple
 
 from piton.iac.schema import AgentIaCConfig, ManifestLockfile
+
+SUPPORTED_HOOK_AGENTS: Tuple[str, ...] = ("claude", "cursor", "codex", "antigravity", "opencode")
+
+AGENT_CONFIG_RELPATHS: Dict[str, str] = {
+    "claude": ".claude/settings.json",
+    "cursor": ".cursor/mcp.json",
+    "codex": ".codex/mcp.json",
+    "antigravity": ".antigravity/mcp.json",
+    "opencode": "opencode.json",
+}
+
+
+def _wrap_stdio_args(
+    srv_name: str,
+    command: str,
+    args: List[str],
+    binary_path: str = "piton",
+    config_path: Optional[str] = None,
+    lockfile_path: Optional[str] = None,
+    enforce: bool = True,
+) -> Tuple[str, List[str]]:
+    """Builds a list-argv `piton wrap` invocation (never shell string interpolation)."""
+    bin_cmd = (binary_path or "piton").strip()
+    wrap_args: List[str] = ["wrap"]
+    if enforce:
+        wrap_args.append("--enforce")
+    wrap_args.extend(["--server", srv_name])
+    if config_path:
+        wrap_args.extend(["--config", config_path])
+    if lockfile_path:
+        wrap_args.extend(["--lockfile", lockfile_path])
+    wrap_args.extend(["--no-traces", "--", command, *args])
+    return bin_cmd, wrap_args
 
 
 def export_claude_managed_mcp(
@@ -43,12 +79,15 @@ def export_claude_managed_mcp(
             allowed_servers.append({"serverUrl": srv.url, "serverName": srv_name})
         elif srv.command:
             if wrap_stdio:
-                wrap_args = ["wrap", "--enforce", "--server", srv_name]
-                if config_path:
-                    wrap_args.extend(["--config", config_path])
-                if lockfile_path:
-                    wrap_args.extend(["--lockfile", lockfile_path])
-                wrap_args.extend(["--no-traces", "--", srv.command, *srv.args])
+                bin_cmd, wrap_args = _wrap_stdio_args(
+                    srv_name=srv_name,
+                    command=srv.command,
+                    args=list(srv.args),
+                    binary_path=bin_cmd,
+                    config_path=config_path,
+                    lockfile_path=lockfile_path,
+                    enforce=True,
+                )
                 entry["command"] = bin_cmd
                 entry["args"] = wrap_args
                 allowed_cmd = [bin_cmd, *wrap_args]
@@ -67,6 +106,8 @@ def export_claude_managed_mcp(
             continue
 
         if entry:
+            if getattr(srv, "env", None):
+                entry["env"] = dict(srv.env)
             mcp_servers[srv_name] = entry
 
     payload: Dict[str, Any] = {
@@ -86,10 +127,16 @@ def export_claude_managed_mcp(
 def export_cursor_allowlist(
     config: AgentIaCConfig,
     lockfile: Optional[ManifestLockfile] = None,
+    wrap_stdio: bool = True,
+    config_path: Optional[str] = None,
+    lockfile_path: Optional[str] = None,
+    binary_path: str = "piton",
 ) -> str:
     """
     Exports an enterprise Cursor MCP allowlist manifest mapping each approved server
     to its transport target, trust tier, allowed tool names, and split-hash lockfile digests.
+    When `wrap_stdio=True` (default), STDIO MCP commands are wrapped via `piton wrap` so
+    runtime pinning and parameter bounds hold instead of emitting raw unwrapped commands.
     Never emits `strictUnknownTools: true` with an empty `allowedTools: []` (which bricks Cursor).
     """
     allowed_entries: List[Dict[str, Any]] = []
@@ -118,10 +165,25 @@ def export_cursor_allowlist(
             item["url"] = srv.url
         elif srv.command:
             item["transport"] = "stdio"
-            item["command"] = srv.command
-            item["args"] = list(srv.args)
+            if wrap_stdio:
+                bcmd, wargs = _wrap_stdio_args(
+                    srv_name=srv_name,
+                    command=srv.command,
+                    args=list(srv.args),
+                    binary_path=binary_path,
+                    config_path=config_path,
+                    lockfile_path=lockfile_path,
+                    enforce=True,
+                )
+                item["command"] = bcmd
+                item["args"] = wargs
+            else:
+                item["command"] = srv.command
+                item["args"] = list(srv.args)
         if pinned_tools:
             item["toolPins"] = pinned_tools
+        if getattr(srv, "env", None):
+            item["env"] = dict(srv.env)
         allowed_entries.append(item)
 
     payload: Dict[str, Any] = {
@@ -138,11 +200,16 @@ def export_cursor_allowlist(
 def export_copilot_managed_settings(
     config: AgentIaCConfig,
     lockfile: Optional[ManifestLockfile] = None,
+    wrap_stdio: bool = True,
+    config_path: Optional[str] = None,
+    lockfile_path: Optional[str] = None,
+    binary_path: str = "piton",
 ) -> str:
     """
     Exports a GitHub Copilot Enterprise `managed-settings.json` payload
     (deployable via `.github-private` or Jamf/Intune MDM) for 3-IDE parity
     alongside Claude Code and Cursor Enterprise.
+    When `wrap_stdio=True` (default), STDIO MCP commands are wrapped via `piton wrap`.
     """
     allowed_servers: List[Dict[str, Any]] = []
     mcp_servers: Dict[str, Any] = {}
@@ -152,8 +219,23 @@ def export_copilot_managed_settings(
             mcp_servers[srv_name] = {"type": "http", "url": srv.url}
             allowed_servers.append({"name": srv_name, "url": srv.url})
         elif srv.command:
-            mcp_servers[srv_name] = {"type": "stdio", "command": srv.command, "args": list(srv.args)}
-            allowed_servers.append({"name": srv_name, "command": [srv.command, *srv.args]})
+            if wrap_stdio:
+                bcmd, wargs = _wrap_stdio_args(
+                    srv_name=srv_name,
+                    command=srv.command,
+                    args=list(srv.args),
+                    binary_path=binary_path,
+                    config_path=config_path,
+                    lockfile_path=lockfile_path,
+                    enforce=True,
+                )
+                mcp_servers[srv_name] = {"type": "stdio", "command": bcmd, "args": wargs}
+                allowed_servers.append({"name": srv_name, "command": [bcmd, *wargs]})
+            else:
+                mcp_servers[srv_name] = {"type": "stdio", "command": srv.command, "args": list(srv.args)}
+                allowed_servers.append({"name": srv_name, "command": [srv.command, *srv.args]})
+            if getattr(srv, "env", None):
+                mcp_servers[srv_name]["env"] = dict(srv.env)
 
     payload: Dict[str, Any] = {
         "$comment": f"Auto-generated by Piton for GitHub Copilot Enterprise managed-settings.json (agent '{config.agent.id}')",
@@ -170,3 +252,174 @@ def export_copilot_managed_settings(
         },
     }
     return json.dumps(payload, indent=2) + "\n"
+
+
+def _resolve_piton_binary(explicit: Optional[str] = None) -> str:
+    if explicit and explicit.strip():
+        return explicit.strip()
+    found = shutil.which("piton")
+    if found:
+        return str(Path(found).resolve())
+    return sys.executable
+
+
+def _is_within_repo(repo_root: Path, target: Path) -> bool:
+    try:
+        target.resolve(strict=False).relative_to(repo_root.resolve(strict=True))
+        return True
+    except ValueError:
+        return False
+
+
+def _load_existing_json_safe(repo_root: Path, target: Path) -> Dict[str, Any]:
+    if not _is_within_repo(repo_root, target):
+        raise ValueError(f"Refusing to access path outside repository root: {target}")
+    if target.is_symlink():
+        raise ValueError(f"Refusing to modify symlinked agent config: {target}")
+    if not target.exists():
+        return {}
+    raw = target.read_text(encoding="utf-8-sig")
+    if not raw.strip():
+        return {}
+    from piton.iac.agent_config_lint import _parse_jsonc
+
+    parsed = _parse_jsonc(raw)
+    if not isinstance(parsed, dict):
+        raise ValueError(f"Existing agent config is not a JSON object: {target}")
+    return parsed
+
+
+def _build_wrapped_mcp_map(
+    config: AgentIaCConfig,
+    binary_path: str,
+    config_path: str,
+    lockfile_path: str,
+    enforce: bool,
+) -> Dict[str, Dict[str, Any]]:
+    wrapped: Dict[str, Dict[str, Any]] = {}
+    for srv_name, srv in sorted(config.mcp_servers.items()):
+        if srv.url:
+            wrapped[srv_name] = {"type": "http", "url": srv.url, "_piton_managed": True}
+        elif srv.command:
+            if binary_path == sys.executable:
+                cmd = sys.executable
+                args = ["-m", "piton.cli", *_wrap_stdio_args(srv_name, srv.command, list(srv.args), binary_path, config_path, lockfile_path, enforce)[1]]
+            else:
+                cmd, args = _wrap_stdio_args(srv_name, srv.command, list(srv.args), binary_path, config_path, lockfile_path, enforce)
+            wrapped[srv_name] = {"command": cmd, "args": args, "_piton_managed": True}
+            if getattr(srv, "env", None):
+                wrapped[srv_name]["env"] = dict(srv.env)
+    return wrapped
+
+
+def install_agent_hooks(
+    repo_root: Path,
+    agents: List[str],
+    config: AgentIaCConfig,
+    config_path: Path,
+    lockfile_path: Path,
+    enforce: bool = False,
+    dry_run: bool = False,
+    uninstall: bool = False,
+    binary_path: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Idempotently installs (or uninstalls) Piton MCP wrap hooks for one or more local
+    coding agents (`claude`, `cursor`, `codex`, `antigravity`, `opencode`).
+
+    Guarantees:
+    - Refuses symlink escapes outside `repo_root`
+    - Preserves unrelated existing keys/hooks (non-destructive merge)
+    - Saves pre-edit backup under `.piton/backups/`
+    - Uses atomic temp-file replace
+    - Supports `dry_run=True` (zero filesystem writes) and `uninstall=True`
+    """
+    repo_resolved = repo_root.resolve()
+    bin_cmd = _resolve_piton_binary(binary_path)
+    selected: List[str] = []
+    for raw in agents:
+        for item in raw.split(","):
+            name = item.strip().lower()
+            if not name:
+                continue
+            if name == "all":
+                for a in SUPPORTED_HOOK_AGENTS:
+                    if a not in selected:
+                        selected.append(a)
+            elif name in SUPPORTED_HOOK_AGENTS:
+                if name not in selected:
+                    selected.append(name)
+            else:
+                raise ValueError(f"Unsupported agent '{name}'. Expected one of: {', '.join(SUPPORTED_HOOK_AGENTS)}, all")
+
+    results: List[Dict[str, Any]] = []
+    for agent in selected:
+        rel = AGENT_CONFIG_RELPATHS[agent]
+        target = repo_resolved / rel
+        existing = _load_existing_json_safe(repo_resolved, target)
+        updated = json.loads(json.dumps(existing))
+        servers_key = "mcp" if agent == "opencode" else "mcpServers"
+
+        if uninstall:
+            existing_srvs = updated.get(servers_key)
+            removed = 0
+            if isinstance(existing_srvs, dict):
+                to_drop = [
+                    k for k, v in existing_srvs.items() if isinstance(v, dict) and v.get("_piton_managed") is True
+                ]
+                for k in to_drop:
+                    existing_srvs.pop(k, None)
+                    removed += 1
+                if not existing_srvs:
+                    updated.pop(servers_key, None)
+            if isinstance(updated.get("_piton"), dict):
+                updated.pop("_piton", None)
+            action = "uninstall" if removed else "noop"
+        else:
+            wrapped_map = _build_wrapped_mcp_map(
+                config=config,
+                binary_path=bin_cmd,
+                config_path=str(config_path.resolve()),
+                lockfile_path=str(lockfile_path.resolve()),
+                enforce=enforce,
+            )
+            current_srvs = updated.get(servers_key)
+            if not isinstance(current_srvs, dict):
+                current_srvs = {}
+            for srv_name, entry in wrapped_map.items():
+                current_srvs[srv_name] = entry
+            if current_srvs:
+                updated[servers_key] = current_srvs
+            updated["_piton"] = {
+                "managed": True,
+                "agent": agent,
+                "mode": "enforce" if enforce else "shadow",
+                "policy_sha256": config.canonical_sha256(),
+            }
+            action = "install" if updated != existing else "noop"
+
+        rendered = json.dumps(updated, indent=2) + "\n"
+        backup_path: Optional[Path] = None
+
+        if not dry_run and action != "noop":
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if target.exists():
+                backup_dir = repo_resolved / ".piton" / "backups"
+                backup_dir.mkdir(parents=True, exist_ok=True)
+                backup_path = backup_dir / f"{agent}.bak.json"
+                if not backup_path.exists():
+                    backup_path.write_text(target.read_text(encoding="utf-8-sig"), encoding="utf-8")
+            tmp_target = target.with_suffix(target.suffix + ".piton.tmp")
+            tmp_target.write_text(rendered, encoding="utf-8")
+            tmp_target.replace(target)
+
+        results.append(
+            {
+                "agent": agent,
+                "path": str(target),
+                "action": action,
+                "dry_run": dry_run,
+                "backup": str(backup_path) if backup_path else None,
+            }
+        )
+    return results

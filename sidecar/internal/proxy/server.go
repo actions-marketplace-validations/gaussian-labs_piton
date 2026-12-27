@@ -390,6 +390,62 @@ func (s *Server) handleMCPProxy(w http.ResponseWriter, r *http.Request) {
 	oboPrincipal := s.Engine.ResolveOBOPrincipal(r.Context(), r.Header)
 	idemKey := r.Header.Get("Idempotency-Key")
 
+	if vals := r.Header.Values("Mcp-Method"); len(vals) > 1 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      rpcReq.ID,
+			"error": map[string]any{
+				"code":    -32020,
+				"message": "Duplicate Mcp-Method headers are not permitted",
+			},
+		})
+		return
+	}
+	if vals := r.Header.Values("Mcp-Name"); len(vals) > 1 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      rpcReq.ID,
+			"error": map[string]any{
+				"code":    -32020,
+				"message": "Duplicate Mcp-Name headers are not permitted",
+			},
+		})
+		return
+	}
+	if hdrMethod := strings.TrimSpace(r.Header.Get("Mcp-Method")); hdrMethod != "" && hdrMethod != rpcReq.Method {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      rpcReq.ID,
+			"error": map[string]any{
+				"code":    -32020,
+				"message": fmt.Sprintf("Mcp-Method header %q does not match JSON-RPC method %q", hdrMethod, rpcReq.Method),
+			},
+		})
+		return
+	}
+	if hdrName := strings.TrimSpace(r.Header.Get("Mcp-Name")); hdrName != "" && rpcReq.Method == "tools/call" {
+		bodyName, _ := rpcReq.Params["name"].(string)
+		if hdrName != bodyName {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      rpcReq.ID,
+				"error": map[string]any{
+					"code":    -32020,
+					"message": fmt.Sprintf("Mcp-Name header %q does not match params.name %q", hdrName, bodyName),
+				},
+			})
+			return
+		}
+	}
+
 	if rpcReq.Method == "tools/call" {
 		toolName, _ := rpcReq.Params["name"].(string)
 		argsMap, _ := rpcReq.Params["arguments"].(map[string]any)

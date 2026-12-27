@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional
 import urllib.request
 
 from piton.iac.agent_config_lint import scan_agent_supply_chain
+from piton.iac.autofix import autofix_agent_configs, get_finding_remediation
 from piton.iac.lockfile import (
     DriftAction,
     DriftKind,
@@ -40,6 +41,7 @@ from piton.iac.ide_exporters import (
     export_claude_managed_mcp,
     export_copilot_managed_settings,
     export_cursor_allowlist,
+    install_agent_hooks,
 )
 from piton.iac.mcp_probe import probe_configured_servers, wrap_stdio_mcp
 from piton.iac.sarif import agent_scan_to_sarif, lockfile_diff_to_sarif
@@ -70,6 +72,19 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     - `.cursor/rules/*`, `.cursorrules`, `CLAUDE.md`, `AGENTS.md`, skills/commands Unicode & prompt-injection poisoning
     """
     repo = Path(args.repo).resolve()
+    if getattr(args, "fix", False):
+        dry_run = bool(getattr(args, "dry_run", False))
+        fixes = autofix_agent_configs(repo, dry_run=dry_run)
+        if not fixes:
+            print("Piton Auto-Fix: no deterministic safe fixes applicable.")
+        else:
+            prefix = "[dry-run] " if dry_run else ""
+            for item in fixes:
+                print(f"{prefix}Fixed {item['file']}:")
+                for note in item["changes"]:
+                    print(f"  - {note}")
+                if item.get("backup"):
+                    print(f"  backup: {item['backup']}")
     cfg_scan = scan_agent_supply_chain(repo)
     fmt = getattr(args, "format", None) or ("json" if getattr(args, "json", False) else "text")
     sarif_out = getattr(args, "output", None)
@@ -80,16 +95,24 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             out_p = Path(sarif_out)
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(payload + "\n", encoding="utf-8")
+            print(f"Wrote SARIF report to {out_p}")
         else:
             print(payload)
         return 1 if cfg_scan.critical_or_high_count > 0 else 0
 
     if fmt == "json":
-        payload = cfg_scan.model_dump_json(indent=2)
+        doc = json.loads(cfg_scan.model_dump_json())
+        for item in doc.get("findings", []):
+            is_auto, hint = get_finding_remediation(item.get("rule_id", ""))
+            item.setdefault("file_path", item.get("tool_name", ""))
+            item["autofixable"] = is_auto
+            item["remediation"] = hint
+        payload = json.dumps(doc, indent=2)
         if sarif_out:
             out_p = Path(sarif_out)
             out_p.parent.mkdir(parents=True, exist_ok=True)
             out_p.write_text(payload + "\n", encoding="utf-8")
+            print(f"Wrote JSON report to {out_p}")
         else:
             print(payload)
         return 1 if cfg_scan.critical_or_high_count > 0 else 0
@@ -100,11 +123,16 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         print("  Status: CLEAN (0 findings)")
         return 0
 
+    auto_count = sum(1 for f in cfg_scan.findings if get_finding_remediation(f.rule_id)[0])
     print(f"  Status: FLAGGED ({len(cfg_scan.findings)} finding(s), {cfg_scan.critical_or_high_count} CRITICAL/HIGH)")
     for f in cfg_scan.findings:
         print(f"  - [{f.severity.value.upper()}] {f.tool_name} ({f.field_path}) [{f.rule_id}]: {f.message}")
         if f.matched_snippet:
             print(f"      snippet: {f.matched_snippet}")
+        _, hint = get_finding_remediation(f.rule_id)
+        print(f"      fix: {hint}")
+    if auto_count > 0 and not getattr(args, "fix", False):
+        print(f"  Tip: run `piton scan --repo . --fix` to auto-remediate {auto_count} finding(s).")
     return 1 if cfg_scan.critical_or_high_count > 0 else 0
 
 
@@ -196,17 +224,73 @@ def _cmd_init(args: argparse.Namespace) -> int:
             res.config.mcp_servers.pop(srv_name, None)
             res.lockfile.servers.pop(srv_name, None)
 
+    hook_agents = getattr(args, "agent", None) or []
+    dry_run_hooks = bool(getattr(args, "dry_run", False))
+    uninstall_hooks = bool(getattr(args, "uninstall", False))
+    if hook_agents and uninstall_hooks:
+        try:
+            hook_results = install_agent_hooks(
+                repo_root=repo,
+                agents=list(hook_agents),
+                config=AgentIaCConfig(agent=AgentMeta(id=args.agent_id or repo.name, owner=args.owner)) if not (repo / "piton.yaml").is_file() else AgentIaCConfig.load_file(repo / "piton.yaml"),
+                config_path=repo / "piton.yaml",
+                lockfile_path=repo / "piton.lock",
+                enforce=False,
+                dry_run=dry_run_hooks,
+                uninstall=True,
+            )
+        except Exception as exc:
+            print(f"Error uninstalling agent hooks: {exc}", file=sys.stderr)
+            return 2
+        for hr in hook_results:
+            prefix = "[dry-run] " if hr["dry_run"] else ""
+            print(f"  {prefix}Hook {hr['action']} ({hr['agent']}): {hr['path']}")
+        return 0
+    if hook_agents and not dry_run_hooks and agent_cfg_scan.critical_or_high_count > 0 and not args.allow_poisoned:
+        print(
+            f"[BLOCK] Refusing to install agent hooks because static scan flagged "
+            f"{agent_cfg_scan.critical_or_high_count} CRITICAL/HIGH finding(s). Re-run with --allow-poisoned to override.",
+            file=sys.stderr,
+        )
+        return 1
+
     existed_yaml = (repo / "piton.yaml").exists()
     force_overwrite = bool(getattr(args, "force", False))
-    paths = write_init_artifacts(repo, res, force=force_overwrite)
+    skip_artifact_writes = bool(hook_agents and dry_run_hooks)
+    if skip_artifact_writes:
+        paths = {}
+    else:
+        paths = write_init_artifacts(repo, res, force=force_overwrite)
 
     print(f"Piton initialized for agent '{res.config.agent.id}' (mode={res.config.agent.mode.value})")
     all_discovered = list(dict.fromkeys(res.discovered_files + agent_cfg_scan.scanned_files))
     print(f"  Discovered files: {', '.join(all_discovered) or 'none'}")
-    if existed_yaml and not force_overwrite:
-        print(f"  Preserved existing piton.yaml (pass --force to overwrite)")
-    for label, p in paths.items():
-        print(f"  Wrote {label}: {p}")
+
+    if hook_agents:
+        try:
+            hook_results = install_agent_hooks(
+                repo_root=repo,
+                agents=list(hook_agents),
+                config=res.config,
+                config_path=Path(paths.get("piton.yaml") or (repo / "piton.yaml")),
+                lockfile_path=Path(paths.get("piton.lock") or (repo / "piton.lock")),
+                enforce=bool(getattr(args, "enforce", False)),
+                dry_run=dry_run_hooks,
+                uninstall=False,
+            )
+        except Exception as exc:
+            print(f"Error installing agent hooks: {exc}", file=sys.stderr)
+            return 2
+        for hr in hook_results:
+            prefix = "[dry-run] " if hr["dry_run"] else ""
+            print(f"  {prefix}Hook {hr['action']} ({hr['agent']}): {hr['path']}")
+            if hr.get("backup"):
+                print(f"    backup: {hr['backup']}")
+    if not skip_artifact_writes:
+        if existed_yaml and not force_overwrite:
+            print(f"  Preserved existing piton.yaml (pass --force to overwrite)")
+        for label, p in paths.items():
+            print(f"  Wrote {label}: {p}")
 
     all_findings = list(res.poisoning_findings) + list(agent_cfg_scan.findings)
     if all_findings:
@@ -767,15 +851,20 @@ def _cmd_control_plane(args: argparse.Namespace) -> int:
     slack_webhook = args.slack_webhook or os.getenv("PITON_SLACK_WEBHOOK_URL", "")
     slack_secret = os.getenv("PITON_SLACK_SIGNING_SECRET", "")
 
-    httpd, store = create_control_plane_server(
-        host=args.host,
-        port=args.port,
-        db_path=args.db,
-        signing_key=signing_key,
-        api_key=api_key,
-        slack_webhook_url=slack_webhook,
-        slack_signing_secret=slack_secret,
-    )
+    try:
+        httpd, store = create_control_plane_server(
+            host=args.host,
+            port=args.port,
+            db_path=args.db,
+            signing_key=signing_key,
+            api_key=api_key,
+            slack_webhook_url=slack_webhook,
+            slack_signing_secret=slack_secret,
+            allow_insecure_local=bool(getattr(args, "insecure_no_auth", False)),
+        )
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
     print(
         f"Piton Control Plane listening on http://{args.host}:{args.port} "
         f"(db={args.db} slack_webhook={bool(slack_webhook)} api_key={bool(api_key)})"
@@ -819,9 +908,23 @@ def _cmd_export(args: argparse.Namespace) -> int:
             binary_path=getattr(args, "binary_path", "piton"),
         )
     elif args.format == "cursor-allowlist":
-        rendered = export_cursor_allowlist(config, lockfile=lockfile)
+        rendered = export_cursor_allowlist(
+            config,
+            lockfile=lockfile,
+            wrap_stdio=not getattr(args, "no_wrap", False),
+            config_path=str(cfg_path),
+            lockfile_path=str(lock_path) if lockfile else None,
+            binary_path=getattr(args, "binary_path", "piton"),
+        )
     elif args.format == "copilot-managed-settings":
-        rendered = export_copilot_managed_settings(config, lockfile=lockfile)
+        rendered = export_copilot_managed_settings(
+            config,
+            lockfile=lockfile,
+            wrap_stdio=not getattr(args, "no_wrap", False),
+            config_path=str(cfg_path),
+            lockfile_path=str(lock_path) if lockfile else None,
+            binary_path=getattr(args, "binary_path", "piton"),
+        )
     else:
         print(f"Error: unsupported export format '{args.format}'", file=sys.stderr)
         return 2
@@ -854,6 +957,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--json", action="store_true", help="Output JSON findings (alias for --format json)")
     p_scan.add_argument("--format", choices=["text", "json", "sarif"], default=None, help="Output format: text, json, or sarif (OASIS SARIF 2.1.0 for GitHub Security tab)")
     p_scan.add_argument("--output", "-o", default=None, help="Optional output file path (useful with --format sarif)")
+    p_scan.add_argument("--fix", action="store_true", help="Apply safe, deterministic hardening fixes to .claude/settings*.json")
+    p_scan.add_argument("--dry-run", action="store_true", help="Preview --fix changes without modifying files")
     p_scan.set_defaults(func=_cmd_scan)
 
     p_init = sub.add_parser("init", help="Scan repo MCP configs, coding-agent hooks & env templates to generate piton.yaml & piton.lock")
@@ -866,6 +971,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--probe-timeout", type=float, default=8.0, help="Per-server live probe timeout in seconds")
     p_init.add_argument("--allow-poisoned", action="store_true", help="Include tools even if poisoning lint flags them")
     p_init.add_argument("--force", action="store_true", help="Overwrite an existing piton.yaml (otherwise preserved)")
+    p_init.add_argument("--agent", action="append", default=[], help="Install Piton MCP wrap hooks for local agent(s): claude, cursor, codex, antigravity, opencode, or all")
+    p_init.add_argument("--dry-run", action="store_true", help="Preview hook installation/uninstall without modifying files")
+    p_init.add_argument("--uninstall", action="store_true", help="Remove Piton-managed MCP hook entries added by --agent")
+    p_init.add_argument("--enforce", action="store_true", help="Install hooks in enforce mode (default: shadow mode)")
     p_init.set_defaults(func=_cmd_init)
 
     p_compile = sub.add_parser("compile", help="Compile piton.yaml into .piton/runtime_policy.json for Go sidecar")

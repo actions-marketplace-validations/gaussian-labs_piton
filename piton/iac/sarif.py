@@ -63,6 +63,42 @@ def _build_sarif_envelope(rules: Dict[str, Dict[str, Any]], results: List[Dict[s
     }
 
 
+# Enterprise compliance taxonomy tags (OWASP Agentic Security Initiative Top 10,
+# MITRE ATLAS, and NIST AI RMF) attached to SARIF rule metadata for CISO triage.
+_RULE_FRAMEWORK_TAGS: Dict[str, List[str]] = {
+    "AGENT_ENV_HIJACK": ["owasp-asi:ASI04", "mitre-atlas:AML.T0010", "nist-ai-rmf:MANAGE-2.4"],
+    "AGENT_AUTO_TRUST_PROJECT_MCP": ["owasp-asi:ASI04", "mitre-atlas:AML.T0010", "nist-ai-rmf:GOVERN-6.1"],
+    "AGENT_BYPASS_PERMISSIONS_MODE": ["owasp-asi:ASI02", "owasp-asi:ASI03", "nist-ai-rmf:MANAGE-2.3"],
+    "AGENT_SANDBOX_FALLBACK_ENABLED": ["owasp-asi:ASI05", "mitre-atlas:AML.T0053", "nist-ai-rmf:MANAGE-2.3"],
+    "AGENT_SUBPROCESS_ENV_UNSCRUBBED": ["owasp-asi:ASI03", "mitre-atlas:AML.T0057", "nist-ai-rmf:MAP-2.3"],
+    "AGENT_UNSAFE_PERMISSION_WILDCARD": ["owasp-asi:ASI02", "owasp-asi:ASI05", "nist-ai-rmf:MANAGE-2.3"],
+    "AGENT_SETTINGS_COMMAND_HELPER": ["owasp-asi:ASI05", "mitre-atlas:AML.T0053", "nist-ai-rmf:MANAGE-2.3"],
+    "AGENT_SYMLINK_ESCAPE": ["owasp-asi:ASI05", "mitre-atlas:AML.T0053", "nist-ai-rmf:MANAGE-2.3"],
+    "AGENT_RULE_INVISIBLE_UNICODE": ["owasp-asi:ASI01", "mitre-atlas:AML.T0051.001", "nist-ai-rmf:MEASURE-2.7"],
+    "VSCODE_FOLDER_OPEN_AUTORUN": ["owasp-asi:ASI05", "mitre-atlas:AML.T0053", "nist-ai-rmf:MANAGE-2.4"],
+    "MCP_UNPINNED_FLOATING_PACKAGE": ["owasp-asi:ASI04", "mitre-atlas:AML.T0010", "nist-ai-rmf:GOVERN-6.1"],
+    "MCP_FILESYSTEM_TRAVERSAL_ROOT": ["owasp-asi:ASI02", "owasp-asi:ASI03", "mitre-atlas:AML.T0057"],
+}
+
+
+def _tags_for_rule(rule_id: str, base_tags: Optional[List[str]] = None) -> List[str]:
+    merged: List[str] = list(base_tags or ["security", "ai-agent", "supply-chain"])
+    extra = _RULE_FRAMEWORK_TAGS.get(rule_id)
+    if not extra:
+        if rule_id.startswith("AGENT_CI_"):
+            extra = ["owasp-asi:ASI04", "owasp-asi:ASI05", "nist-ai-rmf:GOVERN-6.1"]
+        elif rule_id.startswith("PITON_LOCK_"):
+            extra = ["owasp-asi:ASI04", "mitre-atlas:AML.T0010", "nist-ai-rmf:MEASURE-2.7"]
+        elif rule_id.startswith("AGENT_RULE_"):
+            extra = ["owasp-asi:ASI01", "mitre-atlas:AML.T0051.001", "nist-ai-rmf:MEASURE-2.7"]
+        else:
+            extra = []
+    for t in extra:
+        if t not in merged:
+            merged.append(t)
+    return merged
+
+
 def _register_rule(
     rules: Dict[str, Dict[str, Any]],
     rule_id: str,
@@ -90,7 +126,7 @@ def _register_rule(
         "defaultConfiguration": {"level": level},
         "properties": {
             "security-severity": security_severity,
-            "tags": tags or ["security", "ai-agent", "supply-chain"],
+            "tags": _tags_for_rule(rule_id, tags),
         },
     }
 

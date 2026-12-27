@@ -3,11 +3,20 @@ package policy
 import (
 	"bytes"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// BridgeStats exposes delivery and backpressure metrics so control-plane drops are never silent.
+type BridgeStats struct {
+	Sent    int64 `json:"sent"`
+	Dropped int64 `json:"dropped"`
+	Errors  int64 `json:"errors"`
+}
 
 type asyncEvent struct {
 	URL     string
@@ -27,6 +36,21 @@ type ControlPlaneBridge struct {
 	stopCh chan struct{}
 	once   sync.Once
 	wg     sync.WaitGroup
+
+	sent    atomic.Int64
+	dropped atomic.Int64
+	errs    atomic.Int64
+}
+
+func (b *ControlPlaneBridge) Stats() BridgeStats {
+	if b == nil {
+		return BridgeStats{}
+	}
+	return BridgeStats{
+		Sent:    b.sent.Load(),
+		Dropped: b.dropped.Load(),
+		Errors:  b.errs.Load(),
+	}
 }
 
 func NewControlPlaneBridge(collectorURL, approvalWebhookURL, apiKey string) *ControlPlaneBridge {
@@ -87,9 +111,24 @@ func (b *ControlPlaneBridge) post(targetURL string, body []byte) {
 		req.Header.Set("X-Piton-Control-Key", b.APIKey)
 	}
 	resp, err := b.client.Do(req)
-	if err == nil && resp != nil {
-		_ = resp.Body.Close()
+	if err != nil {
+		n := b.errs.Add(1)
+		if n == 1 || n%100 == 0 {
+			log.Printf("[piton-bridge] ERROR posting to %s (total errors=%d): %v", targetURL, n, err)
+		}
+		return
 	}
+	if resp != nil {
+		_ = resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			n := b.errs.Add(1)
+			if n == 1 || n%100 == 0 {
+				log.Printf("[piton-bridge] HTTP %d posting to %s (total errors=%d)", resp.StatusCode, targetURL, n)
+			}
+			return
+		}
+	}
+	b.sent.Add(1)
 }
 
 func (b *ControlPlaneBridge) enqueue(targetURL string, payload any) {
@@ -103,7 +142,11 @@ func (b *ControlPlaneBridge) enqueue(targetURL string, payload any) {
 	select {
 	case b.ch <- asyncEvent{URL: targetURL, Payload: raw}:
 	default:
-		// Non-blocking backpressure: never stall hot-path enforcement
+		// Non-blocking backpressure: never stall hot-path enforcement, but surface drops loudly.
+		n := b.dropped.Add(1)
+		if n == 1 || n%100 == 0 {
+			log.Printf("[piton-bridge] WARNING queue full (256), dropped event for %s (total dropped=%d)", targetURL, n)
+		}
 	}
 }
 
@@ -140,7 +183,16 @@ func (b *ControlPlaneBridge) Close() {
 	b.once.Do(func() {
 		close(b.stopCh)
 	})
-	b.wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		b.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		log.Printf("[piton-bridge] WARNING shutdown drain timed out after 5s")
+	}
 }
 
 // ConfigureControlPlane attaches an optional async ControlPlaneBridge to the Engine.

@@ -146,6 +146,11 @@ func (s *Server) Process(stream ext_procv3.ExternalProcessor_ProcessServer) erro
 		switch phase := req.Request.(type) {
 		case *ext_procv3.ProcessingRequest_RequestHeaders:
 			st.startTime = time.Now()
+			st.rpcMethod = ""
+			st.toolName = ""
+			st.rpcID = nil
+			st.respContentType = ""
+			st.respEncoding = ""
 			st.headers = headerMapToHTTP(phase.RequestHeaders.GetHeaders())
 			st.serverName = extractMCPServerFromPath(st.headers.Get(":path"))
 			st.traceparent = st.headers.Get(s.Engine.Config.Identity.CorrelateHeader)
@@ -177,8 +182,18 @@ func (s *Server) Process(stream ext_procv3.ExternalProcessor_ProcessServer) erro
 		case *ext_procv3.ProcessingRequest_RequestBody:
 			rawBody := bytes.TrimPrefix(phase.RequestBody.GetBody(), []byte{0xef, 0xbb, 0xbf})
 			body := bytes.TrimSpace(rawBody)
-			// Fail closed on JSON-RPC batch arrays `[...]`
+			// JSON-RPC batch arrays `[...]`: fail closed in enforce mode, pass through in shadow mode
 			if len(body) > 0 && body[0] == '[' {
+				if strings.EqualFold(s.Engine.Config.Agent.Mode, "shadow") {
+					resp = &ext_procv3.ProcessingResponse{
+						Response: &ext_procv3.ProcessingResponse_RequestBody{
+							RequestBody: &ext_procv3.BodyResponse{
+								Response: &ext_procv3.CommonResponse{Status: ext_procv3.CommonResponse_CONTINUE},
+							},
+						},
+					}
+					break
+				}
 				if err := stream.Send(immediateJSONResponse(jsonRPCErrorPayload(nil, -32600, "JSON-RPC batch requests are not permitted by Piton policy", nil))); err != nil {
 					return err
 				}
@@ -193,7 +208,7 @@ func (s *Server) Process(stream ext_procv3.ExternalProcessor_ProcessServer) erro
 			}
 			if len(body) > 0 {
 				if err := json.Unmarshal(body, &rpcReq); err != nil {
-					if st.serverName != "" {
+					if st.serverName != "" && !strings.EqualFold(s.Engine.Config.Agent.Mode, "shadow") {
 						if sendErr := stream.Send(immediateJSONResponse(jsonRPCErrorPayload(nil, -32700, "Malformed JSON-RPC request body rejected by Piton policy", nil))); sendErr != nil {
 							return sendErr
 						}
@@ -204,6 +219,29 @@ func (s *Server) Process(stream ext_procv3.ExternalProcessor_ProcessServer) erro
 			if len(body) > 0 && rpcReq.Method != "" {
 				st.rpcMethod = rpcReq.Method
 				st.rpcID = rpcReq.ID
+
+				// MCP 2026-07-28 header-vs-body consistency check (prevents header smuggling)
+				if len(st.headers.Values("Mcp-Method")) > 1 || len(st.headers.Values("Mcp-Name")) > 1 {
+					if sendErr := stream.Send(immediateJSONResponse(jsonRPCErrorPayload(rpcReq.ID, -32020, "Duplicate Mcp-Method or Mcp-Name headers are not permitted", nil))); sendErr != nil {
+						return sendErr
+					}
+					continue
+				}
+				if hdrMethod := strings.TrimSpace(st.headers.Get("Mcp-Method")); hdrMethod != "" && hdrMethod != rpcReq.Method {
+					if sendErr := stream.Send(immediateJSONResponse(jsonRPCErrorPayload(rpcReq.ID, -32020, fmt.Sprintf("Mcp-Method header %q does not match JSON-RPC method %q", hdrMethod, rpcReq.Method), nil))); sendErr != nil {
+						return sendErr
+					}
+					continue
+				}
+				if hdrName := strings.TrimSpace(st.headers.Get("Mcp-Name")); hdrName != "" && rpcReq.Method == "tools/call" {
+					bodyName, _ := rpcReq.Params["name"].(string)
+					if hdrName != bodyName {
+						if sendErr := stream.Send(immediateJSONResponse(jsonRPCErrorPayload(rpcReq.ID, -32020, fmt.Sprintf("Mcp-Name header %q does not match params.name %q", hdrName, bodyName), nil))); sendErr != nil {
+							return sendErr
+						}
+						continue
+					}
+				}
 
 				if rpcReq.Method == "tools/call" {
 					toolName, _ := rpcReq.Params["name"].(string)

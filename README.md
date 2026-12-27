@@ -16,18 +16,19 @@ When developers clone a repo and open it in Claude Code, Codex, Antigravity, Ope
 
 **Piton** runs statically in CI in `<1s` with zero LLM calls, pins MCP tool schemas and English descriptions under two separate SHA-256 hashes (`piton.lock`), and compiles native allowlists for Claude Code, Cursor, GitHub Copilot, AWS Cedar, and Envoy CEL.
 
-### Piton `v0.5.6` vs. `snyk-agent-scan v0.7.2` (Reproducible Benchmark)
+### Piton `v0.5.8` vs. `snyk-agent-scan v0.7.2` (Reproducible Benchmark)
 
-> **What's New in `v0.5.6`:**
-> - **Agentic CI/CD Workflow Attack-Path Linter (`.github/workflows/*.yml`):** Catches untrusted triggers (`issues`, `issue_comment`, `pull_request_target`) reaching write/OIDC/secret-bearing `claude-code-action`, `codex-action`, `cursor-agent`, and `antigravity` jobs, `gh auth login` token persistence, untrusted `pull_request.head` checkouts, and personal `CLAUDE_CODE_OAUTH_TOKEN` exposure (validated across **750 live public agentic workflows**: `32.2%` Tier 1 untrusted write paths, `68.7%` of Claude Code CI workflows using personal OAuth tokens).
-> - **Windows & Local STDIO Hardening:** Seamless `npx.cmd`/`uvx.exe` resolution via `shutil.which()`, local cache preservation (`LOCALAPPDATA`/`UV_CACHE_DIR`), `.mcp.json` non-secret `env` retention, and floating `npx -y`/`uvx` pinning warnings.
+> **What's New in `v0.5.8`:**
+> - **Hardened Agent Config & Sandbox Checks:** Detects `AGENT_SANDBOX_FALLBACK_ENABLED`, `AGENT_SUBPROCESS_ENV_UNSCRUBBED`, and `MCP_FILESYSTEM_TRAVERSAL_ROOT` plus **OWASP ASI Top 10 / MITRE ATLAS / NIST AI RMF** SARIF tags.
+> - **Native CLI Hook Installer (`piton init --agent claude|cursor|codex|antigravity|opencode`):** Non-destructive merge with `--dry-run`, `--uninstall`, backups, and wrapped STDIO commands across Claude, Cursor, and Copilot exporters.
+> - **What's in `v0.5.6`:** Agentic CI/CD Workflow Attack-Path Linter (`.github/workflows/*.yml`) validated across **750 live public agentic workflows** (`32.2%` Tier 1 untrusted write paths) + Windows STDIO hardening.
 
 > **Field Data:** See our [50-repo live scan teardown (Dec 2026)](benchmarks/scan50-dec2026/README.md) (9/50 active public repos had verified HIGH/CRITICAL `.claude/` misconfigurations; 0 JSON/Unicode FPs in `v0.5.5`) and our [Zero-Egress Security Attestation & SHA-256 Pinned CI Guide](SECURITY_ATTESTATION.md).
 
-| Dimension | `piton-cli` (`v0.5.6`) | `snyk-agent-scan` (`v0.7.2`) |
+| Dimension | `piton-cli` (`v0.5.8`) | `snyk-agent-scan` (`v0.7.2`) |
 | :--- | :--- | :--- |
 | **Runtime Dependencies** | **2** (`pydantic` + `pyyaml`) | **57 Python packages** |
-| **Cold / Warm Startup** | **`< 200 ms`** | **52.2 s** cold / **12.6 s** warm |
+| **Cold / Warm Startup** | **`~1 s` (`uvx` / CLI)** | **52.2 s** cold / **12.6 s** warm |
 | **3,511-File Production Repo Scan** | **0.94 s warm** (`0%` false positives across 4 flagship MCP repos) | Hard-blocked without `SNYK_TOKEN` + cloud API |
 | **Offline / Zero-Egress CI** | **Yes (100% local, zero network)** | **No** (sends metadata to Snyk cloud; daily rate cap) |
 | **CI Safety on Untrusted PRs** | **100% static read-only** | `--ci` requires `--dangerously-run-mcp-servers` |
@@ -53,6 +54,12 @@ pipx install piton-cli   # or: pip install piton-cli
 #    malicious STDIO MCP commands, and hidden-Unicode / prompt-injection poisoning in .cursor/rules & CLAUDE.md
 piton scan --repo .
 
+# 1b. Auto-fix safe deterministic .claude/settings.json bugs (creates backups under .piton/backups/)
+piton scan --repo . --fix
+
+# For coding agents (Claude Code, Codex, Antigravity, Cursor, OpenCode): drop in `skills/piton-scan/SKILL.md`
+# so agents run `uvx piton-cli scan --repo . --format json` automatically after editing agent configs or workflows.
+
 # 2. Pin HTTP/SSE MCP servers with split SHA-256 hashes (add --allow-stdio-exec to also probe trusted local STDIO servers)
 #    Runs static supply-chain scan first and quarantines Day-1 poisoned servers/tools before writing piton.yaml + piton.lock
 piton init --repo . --probe
@@ -65,7 +72,7 @@ piton wrap --enforce --traces "" --server github -- npx -y @modelcontextprotocol
 
 ```yaml
 - name: Piton — AI Agent Supply-Chain & MCP Lockfile Gate
-  uses: gaussian-labs/piton@v0.5.5
+  uses: gaussian-labs/piton@v0.5.8
   with:
     scan-only: "true" # or `probe: "true"` / `manifest: observed_tools.json` for MCP lockfile diffs
 ```

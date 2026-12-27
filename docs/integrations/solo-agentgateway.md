@@ -85,7 +85,7 @@ Keep your `piton.lock` and compiled CEL in sync on every pull request, and uploa
 
 ```yaml
 - name: Piton MCP Lockfile & Agent Supply-Chain Gate
-  uses: gaussian-labs/piton@v0.5.1
+  uses: gaussian-labs/piton@v0.5.8
   with:
     probe: "true"
     sarif-file: piton.sarif
